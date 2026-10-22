@@ -1,0 +1,32 @@
+﻿services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-kotlinproject}
+      POSTGRES_USER: ${POSTGRES_USER:-kotlinproject}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kotlinproject_local}
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  api:
+    build: .
+    environment:
+      PORT: 8080
+      DATABASE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-kotlinproject}
+      DATABASE_USER: ${POSTGRES_USER:-kotlinproject}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-kotlinproject_local}
+    ports:
+      - "${PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:

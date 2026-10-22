@@ -1,0 +1,14 @@
+﻿.gradle
+build
+.idea
+.git
+*.zip
+/.idea/
+/server/.idea/
+/server/.gradle/
+/server/.kotlin/
+/server/build/
+.env
+.env.*
+/server/.env
+/server/.env.*
