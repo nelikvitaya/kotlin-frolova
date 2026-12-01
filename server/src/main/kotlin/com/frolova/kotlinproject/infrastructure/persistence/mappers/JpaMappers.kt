@@ -13,20 +13,13 @@ import com.frolova.kotlinproject.infrastructure.persistence.entities.CleaningTas
 import com.frolova.kotlinproject.infrastructure.persistence.entities.RoomJpa
 import com.frolova.kotlinproject.infrastructure.persistence.entities.ZoneJpa
 
-fun RoomJpa.toDomain(): Room
-{
-    val roomId: Long = checkNotNull(this.id)
+fun RoomJpa.toDomain() = Room(
+    id = checkNotNull(this.id),
+    name = this.name
+)
 
-    val room = Room(
-        id = roomId,
-        name = this.name
-    )
 
-    return room
-}
-
-fun ZoneJpa.toDomain(): Zone
-{
+fun ZoneJpa.toDomain(): Zone {
     val zoneId: Long = checkNotNull(this.id)
 
     val zone = Zone(
@@ -38,8 +31,7 @@ fun ZoneJpa.toDomain(): Zone
     return zone
 }
 
-fun CleaningTaskJpa.toDomain(): CleaningTask
-{
+fun CleaningTaskJpa.toDomain(): CleaningTask {
     val taskId: Long = checkNotNull(this.id)
     val duration: EstimatedMinutes = EstimatedMinutes.of(this.estimatedMinutes)
     val taskStatus: TaskStatus = TaskStatus.valueOf(this.status)
@@ -57,8 +49,7 @@ fun CleaningTaskJpa.toDomain(): CleaningTask
     return task
 }
 
-fun CleaningRuleJpa.toDomain(): CleaningRule
-{
+fun CleaningRuleJpa.toDomain(): CleaningRule {
     val ruleId: Long = checkNotNull(this.id)
     val duration: EstimatedMinutes = EstimatedMinutes.of(this.estimatedMinutes)
     val interval: RepeatIntervalDays = RepeatIntervalDays.of(this.intervalDays)

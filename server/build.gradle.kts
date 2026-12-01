@@ -45,6 +45,7 @@ dependencies {
     implementation("io.ktor:ktor-server-routing-openapi-jvm:${ktorVersion}")
 
     testImplementation(kotlin("test"))
+    testImplementation("io.mockk:mockk-jvm:1.14.6")
     testImplementation("io.ktor:ktor-server-test-host-jvm:$ktorVersion")
 }
 

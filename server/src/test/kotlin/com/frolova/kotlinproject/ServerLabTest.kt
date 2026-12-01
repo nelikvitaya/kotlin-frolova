@@ -1,26 +1,11 @@
-﻿package com.frolova.kotlinproject
+package com.frolova.kotlinproject
 
 import com.frolova.kotlinproject.core.exceptions.ConflictException
 import com.frolova.kotlinproject.core.exceptions.NotFoundException
 import com.frolova.kotlinproject.core.exceptions.ValidationException
 import com.frolova.kotlinproject.presentation.configureApi
-import com.frolova.kotlinproject.application.ports.out.PlanRepository
-import com.frolova.kotlinproject.application.services.PlanService
-import com.frolova.kotlinproject.core.entities.Room
-import com.frolova.kotlinproject.core.entities.Zone
-import com.frolova.kotlinproject.core.entities.CleaningTask
-import com.frolova.kotlinproject.core.entities.CleaningRule
-import com.frolova.kotlinproject.application.ports.out.TaskRepository
-import com.frolova.kotlinproject.application.ports.out.RuleRepository
-import com.frolova.kotlinproject.application.ports.out.GenerationRepository
-import com.frolova.kotlinproject.application.ports.out.GenerationSessionRepository
-import com.frolova.kotlinproject.application.services.TaskService
-import com.frolova.kotlinproject.application.services.RuleService
-import com.frolova.kotlinproject.application.services.PlanningService
 import com.frolova.kotlinproject.core.valueobjects.statuses.TaskStatus
-import com.frolova.kotlinproject.core.valueobjects.EstimatedMinutes
-import com.frolova.kotlinproject.core.valueobjects.RepeatIntervalDays
-import com.frolova.kotlinproject.core.valueobjects.CleaningPriority
+import io.mockk.verify
 import io.ktor.client.request.get
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
@@ -29,7 +14,6 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
-import java.time.Instant
 import java.time.LocalDate
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -39,12 +23,12 @@ import kotlin.test.assertTrue
 class ServerLabTest {
     @Test
     fun `generation respects priority budget and carries skipped rules forward`() {
-        val plan = PlanService(TestPlanRepository())
-        val zone = plan.createZone(plan.createRoom("Кухня").id, "Плита")
-        val ruleRepository = TestRuleRepository()
-        val taskRepository = TestTaskRepository()
-        val rules = RuleService(ruleRepository, plan)
-        val planning = PlanningService(TestGenerationRepository(ruleRepository, taskRepository))
+        val fixture = ServerLabFixture(zoneName = "Плита")
+        val plan = fixture.plan
+        val zone = plan.createZone(plan.createRoom(fixture.roomName).id, fixture.zoneName)
+        val taskRepository = fixture.taskRepository
+        val rules = fixture.rules
+        val planning = fixture.planning
 
         val low = rules.create(zone.id, "Протереть плиту", 20, 7, 1, "2026-10-22")
         val high = rules.create(zone.id, "Вымыть плиту", 30, 7, 5, "2026-10-22")
@@ -67,26 +51,30 @@ class ServerLabTest {
 
     @Test
     fun `room and task validation belong to services`() {
-        val plan = PlanService(TestPlanRepository())
-        val tasks = TaskService(TestTaskRepository(), plan)
+        val fixture = ServerLabFixture()
+        val plan = fixture.plan
+        val tasks = fixture.tasks
 
-        assertEquals("Кухня", plan.createRoom("  Кухня  ").name)
+        assertEquals("Кухня", plan.createRoom("  ${fixture.roomName}  ").name)
         assertFailsWith<ValidationException> { plan.createRoom("   ") }
+        verify(exactly = 1) { fixture.planRepository.createRoom(fixture.roomName) }
+        verify(exactly = 0) { fixture.planRepository.createRoom("   ") }
         assertFailsWith<NotFoundException> { plan.createZone(999, "Стол") }
         assertFailsWith<NotFoundException> { tasks.create(999, "Протереть", "2026-10-22", 15) }
 
-        val zone = plan.createZone(1, "Стол")
+        val zone = plan.createZone(1, fixture.zoneName)
         assertFailsWith<ValidationException> { tasks.create(zone.id, "Протереть", "завтра", 15) }
         assertFailsWith<ValidationException> { tasks.create(zone.id, "Протереть", "2026-10-22", 0) }
     }
 
     @Test
     fun `task is completed once and remains in its daily plan`() {
-        val plan = PlanService(TestPlanRepository())
-        val tasks = TaskService(TestTaskRepository(), plan)
-        val room = plan.createRoom("Кухня")
-        val zone = plan.createZone(room.id, "Стол")
-        val task = tasks.create(zone.id, "Протереть стол", "2026-10-22", 15)
+        val fixture = ServerLabFixture()
+        val plan = fixture.plan
+        val tasks = fixture.tasks
+        val room = plan.createRoom(fixture.roomName)
+        val zone = plan.createZone(room.id, fixture.zoneName)
+        val task = tasks.create(zone.id, fixture.taskTitle, fixture.date, 15)
 
         assertEquals(TaskStatus.PLANNED, task.status)
         assertEquals(TaskStatus.DONE, tasks.complete(task.id).status)
@@ -96,17 +84,12 @@ class ServerLabTest {
 
     @Test
     fun `HTTP gives creation success validation error and duplicate completion conflict`() = testApplication {
-        val plan = PlanService(TestPlanRepository())
-        val taskRepository = TestTaskRepository()
-        val tasks = TaskService(taskRepository, plan)
-        val ruleRepository = TestRuleRepository()
-        val rules = RuleService(ruleRepository, plan)
-        val planning = PlanningService(TestGenerationRepository(ruleRepository, taskRepository))
-        application { configureApi(plan, tasks, rules, planning) }
+        val fixture = ServerLabFixture()
+        application { configureApi(fixture.plan, fixture.tasks, fixture.rules, fixture.planning) }
 
         val room = client.post("/api/rooms") {
             contentType(ContentType.Application.Json)
-            setBody("""{"name":"Кухня"}""")
+            setBody("""{"name":"${fixture.roomName}"}""")
         }
         assertEquals(HttpStatusCode.Created, room.status)
         assertTrue(room.headers["Location"]!!.endsWith("/api/rooms/1"))
@@ -120,7 +103,7 @@ class ServerLabTest {
 
         val zone = client.post("/api/rooms/1/zones") {
             contentType(ContentType.Application.Json)
-            setBody("""{"name":"Стол"}""")
+            setBody("""{"name":"${fixture.zoneName}"}""")
         }
         assertEquals(HttpStatusCode.Created, zone.status)
         assertEquals(HttpStatusCode.NotFound, client.get("/api/rooms/1/zones/999").status)
@@ -133,7 +116,7 @@ class ServerLabTest {
 
         val task = client.post("/api/tasks") {
             contentType(ContentType.Application.Json)
-            setBody("""{"zoneId":1,"title":"Протереть стол","plannedDate":"2026-10-22","estimatedMinutes":15}""")
+            setBody("""{"zoneId":1,"title":"${fixture.taskTitle}","plannedDate":"${fixture.date}","estimatedMinutes":15}""")
         }
         assertEquals(HttpStatusCode.Created, task.status)
         assertEquals(HttpStatusCode.OK, client.get("/api/tasks?date=2026-10-22").status)
@@ -152,62 +135,4 @@ class ServerLabTest {
         assertEquals(HttpStatusCode.OK, generated.status)
         assertEquals(HttpStatusCode.OK, client.get("/api/rules/1").status)
     }
-}
-
-private class TestPlanRepository : PlanRepository {
-    private val rooms = mutableListOf<Room>()
-    private val zones = mutableListOf<Zone>()
-    override fun listRooms() = rooms.toList()
-    override fun findRoom(id: Long) = rooms.find { it.id == id }
-    override fun createRoom(name: String) = Room(rooms.size + 1L, name).also(rooms::add)
-    override fun listZones(roomId: Long) = zones.filter { it.roomId == roomId }
-    override fun findZone(id: Long) = zones.find { it.id == id }
-    override fun createZone(roomId: Long, name: String) = Zone(zones.size + 1L, roomId, name).also(zones::add)
-}
-
-private class TestTaskRepository : TaskRepository {
-    private val tasks = mutableListOf<CleaningTask>()
-    fun scheduledMinutes(date: LocalDate): Int = tasks.filter { it.plannedDate == date }.sumOf { it.estimatedMinutes.value }
-    override fun createTask(zoneId: Long, title: String, plannedDate: LocalDate, estimatedMinutes: EstimatedMinutes) =
-        CleaningTask(tasks.size + 1L, zoneId, title, plannedDate, estimatedMinutes, TaskStatus.PLANNED, null)
-            .also(tasks::add)
-    override fun listByDate(date: LocalDate) = tasks.filter { it.plannedDate == date }
-    override fun findTask(id: Long) = tasks.find { it.id == id }
-    override fun markDone(id: Long): CleaningTask? {
-        val index = tasks.indexOfFirst { it.id == id && it.status == TaskStatus.PLANNED }
-        if (index < 0) return null
-        return tasks[index].copy(status = TaskStatus.DONE, completedAt = Instant.parse("2026-10-22T10:00:00Z"))
-            .also { tasks[index] = it }
-    }
-}
-
-private class TestRuleRepository : RuleRepository {
-    private val rules = mutableListOf<CleaningRule>()
-    override fun create(
-        zoneId: Long, title: String, estimatedMinutes: EstimatedMinutes,
-        intervalDays: RepeatIntervalDays, priority: CleaningPriority, startDate: LocalDate
-    ): CleaningRule = CleaningRule(
-        rules.size + 1L, zoneId, title, estimatedMinutes, intervalDays, priority, startDate
-    ).also(rules::add)
-    override fun list() = rules.toList()
-    override fun findRule(id: Long) = rules.find { it.id == id }
-    fun advance(id: Long, date: LocalDate) {
-        val index = rules.indexOfFirst { it.id == id }
-        rules[index] = rules[index].copy(nextDueDate = date.plusDays(rules[index].intervalDays.value.toLong()))
-    }
-}
-
-private class TestGenerationRepository(
-    private val rules: TestRuleRepository,
-    private val tasks: TestTaskRepository
-) : GenerationRepository {
-    override fun <T> inTransaction(date: LocalDate, action: (GenerationSessionRepository) -> T): T = action(object : GenerationSessionRepository {
-        override fun scheduledMinutes() = tasks.scheduledMinutes(date)
-        override fun dueRules() = rules.list().filter { !it.nextDueDate.isAfter(date) }
-        override fun schedule(rule: CleaningRule): CleaningTask {
-            val task = tasks.createTask(rule.zoneId, rule.title, date, rule.estimatedMinutes)
-            rules.advance(rule.id, date)
-            return task
-        }
-    })
 }

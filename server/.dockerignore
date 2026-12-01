@@ -1,4 +1,4 @@
-﻿.gradle
+.gradle
 build
 .idea
 .git
@@ -12,3 +12,4 @@ build
 .env.*
 /server/.env
 /server/.env.*
+.kotlin/
