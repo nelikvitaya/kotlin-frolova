@@ -1,32 +1,152 @@
-﻿services:
+name: kotlin-cleaning
+
+services:
   db:
     image: postgres:17-alpine
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:-kotlinproject}
-      POSTGRES_USER: ${POSTGRES_USER:-kotlinproject}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-kotlinproject_local}
-    ports:
-      - "5432:5432"
+      POSTGRES_DB: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres_local}
+      HOME_DB_PASSWORD: ${HOME_DB_PASSWORD:-home_local}
+      CLEANING_DB_PASSWORD: ${CLEANING_DB_PASSWORD:-cleaning_local}
+      HISTORY_DB_PASSWORD: ${HISTORY_DB_PASSWORD:-history_local}
+    command: ["postgres", "-c", "statement_timeout=10000", "-c", "lock_timeout=5000"]
+    ports: ["127.0.0.1:5433:5432"]
     volumes:
-      - pgdata:/var/lib/postgresql/data
+      - lab23_pgdata:/var/lib/postgresql/data
+      - ./docker/init-databases.sh:/docker-entrypoint-initdb.d/init-databases.sh:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
-      interval: 5s
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d postgres"]
+      interval: 3s
       timeout: 3s
-      retries: 10
+      retries: 20
 
-  api:
-    build: .
+  kafka:
+    image: apache/kafka:4.1.1
+    user: "0:0"
     environment:
-      PORT: 8080
-      DATABASE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB:-kotlinproject}
-      DATABASE_USER: ${POSTGRES_USER:-kotlinproject}
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-kotlinproject_local}
-    ports:
-      - "${PORT:-8080}:8080"
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:9094
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    ports: ["127.0.0.1:9094:9094"]
+    volumes: ["kafka_data:/var/lib/kafka/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --list >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 30
+
+  kafka-init:
+    image: apache/kafka:4.1.1
     depends_on:
-      db:
-        condition: service_healthy
+      kafka: {condition: service_healthy}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - >-
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic task-completed-v1 --partitions 1 --replication-factor 1 &&
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:9092 --create --if-not-exists --topic task-completed-dlq --partitions 1 --replication-factor 1
+
+  home-migrate:
+    image: flyway/flyway:11.12.0
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/home
+      FLYWAY_USER: home_app
+      FLYWAY_PASSWORD: ${HOME_DB_PASSWORD:-home_local}
+    volumes: ["./home-service/src/main/resources/db/migration:/flyway/sql:ro"]
+    command: migrate
+
+  cleaning-migrate:
+    image: flyway/flyway:11.12.0
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/cleaning
+      FLYWAY_USER: cleaning_app
+      FLYWAY_PASSWORD: ${CLEANING_DB_PASSWORD:-cleaning_local}
+    volumes: ["./cleaning-service/src/main/resources/db/migration:/flyway/sql:ro"]
+    command: migrate
+
+  history-migrate:
+    image: flyway/flyway:11.12.0
+    depends_on:
+      db: {condition: service_healthy}
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/history
+      FLYWAY_USER: history_app
+      FLYWAY_PASSWORD: ${HISTORY_DB_PASSWORD:-history_local}
+    volumes: ["./history-service/src/main/resources/db/migration:/flyway/sql:ro"]
+    command: migrate
+
+  home-service:
+    build: {context: ., dockerfile: home-service/Dockerfile}
+    environment:
+      DATABASE_URL: r2dbc:postgresql://db:5432/home
+      DATABASE_USER: home_app
+      DATABASE_PASSWORD: ${HOME_DB_PASSWORD:-home_local}
+      JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+      GRPC_PORT: 9090
+    depends_on:
+      home-migrate: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8081:8080"]
+    stop_grace_period: 35s
+
+  cleaning-service:
+    build: {context: ., dockerfile: cleaning-service/Dockerfile}
+    environment:
+      DATABASE_URL: r2dbc:postgresql://db:5432/cleaning
+      DATABASE_USER: cleaning_app
+      DATABASE_PASSWORD: ${CLEANING_DB_PASSWORD:-cleaning_local}
+      JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+      HOME_GRPC_TARGET: home-service:9090
+      GRPC_TIMEOUT_MS: ${GRPC_TIMEOUT_MS:-1200}
+      GRPC_ATTEMPTS: ${GRPC_ATTEMPTS:-2}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TASK_COMPLETED_TOPIC: task-completed-v1
+    depends_on:
+      cleaning-migrate: {condition: service_completed_successfully}
+      home-service: {condition: service_started}
+      kafka-init: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8082:8080"]
+    stop_grace_period: 35s
+
+  history-service:
+    build: {context: ., dockerfile: history-service/Dockerfile}
+    environment:
+      DATABASE_URL: r2dbc:postgresql://db:5432/history
+      DATABASE_USER: history_app
+      DATABASE_PASSWORD: ${HISTORY_DB_PASSWORD:-history_local}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      TASK_COMPLETED_TOPIC: task-completed-v1
+      JAVA_TOOL_OPTIONS: -XX:ActiveProcessorCount=2
+      TASK_COMPLETED_DLQ: task-completed-dlq
+    depends_on:
+      history-migrate: {condition: service_completed_successfully}
+      kafka-init: {condition: service_completed_successfully}
+    ports: ["127.0.0.1:8083:8080"]
+    stop_grace_period: 35s
+
+  gateway:
+    image: nginx:1.28-alpine
+    ports: ["${PORT:-8080}:8080"]
+    volumes: ["./docker/nginx.conf:/etc/nginx/nginx.conf:ro"]
+    depends_on: [home-service, cleaning-service, history-service]
+    stop_grace_period: 15s
 
 volumes:
-  pgdata:
+  lab23_pgdata:
+  kafka_data:

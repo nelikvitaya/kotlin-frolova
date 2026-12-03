@@ -1,54 +1,54 @@
-import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmProjectExtension
 
 plugins {
-    kotlin("jvm") version "2.4.0"
-    kotlin("plugin.serialization") version "2.4.0"
-    application
+    base
+    kotlin("jvm") version "2.4.0" apply false
+    kotlin("plugin.serialization") version "2.4.0" apply false
+    id("com.google.protobuf") version "0.9.5" apply false
 }
 
-group = "com.frolova"
-version = "1.0.0"
-
-application {
-    mainClass.set("com.frolova.kotlinproject.ApplicationKt")
-}
-
-kotlin {
-    compilerOptions {
-        jvmTarget.set(JvmTarget.JVM_21)
+subprojects {
+    group = "com.frolova"
+    version = "2.0.0"
+    plugins.withId("org.jetbrains.kotlin.jvm") {
+        configure<KotlinJvmProjectExtension> {
+            compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_21)
+        }
+        configure<JavaPluginExtension> {
+            sourceCompatibility = JavaVersion.VERSION_21
+            targetCompatibility = JavaVersion.VERSION_21
+        }
+        dependencies {
+            "testImplementation"(kotlin("test"))
+            "testImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+            "testImplementation"("io.mockk:mockk-jvm:1.14.6")
+        }
+        tasks.withType<Test>().configureEach { useJUnitPlatform(); jvmArgs("-XX:ActiveProcessorCount=2") }
+        val ktlint by configurations.creating
+        dependencies { ktlint("com.pinterest.ktlint:ktlint-cli:1.7.1:all") }
+        val sourceFiles = fileTree(projectDir) {
+            include("src/**/*.kt", "*.gradle.kts")
+            exclude("build/**")
+        }
+        val ktlintCheck by tasks.registering(JavaExec::class) {
+            group = "verification"
+            classpath = ktlint
+            mainClass.set("com.pinterest.ktlint.Main")
+            args(sourceFiles.files.map { it.absolutePath })
+        }
+        tasks.register<JavaExec>("ktlintFormat") {
+            group = "formatting"
+            classpath = ktlint
+            mainClass.set("com.pinterest.ktlint.Main")
+            args("--format")
+            args(sourceFiles.files.map { it.absolutePath })
+        }
+        tasks.named("check") { dependsOn(ktlintCheck) }
     }
 }
-
-java {
-    sourceCompatibility = JavaVersion.VERSION_21
-    targetCompatibility = JavaVersion.VERSION_21
-}
-
-dependencies {
-    val ktorVersion = "3.6.0"
-
-    implementation("io.ktor:ktor-server-core-jvm:$ktorVersion")
-    implementation("io.ktor:ktor-server-netty-jvm:$ktorVersion")
-    implementation("io.ktor:ktor-server-content-negotiation-jvm:$ktorVersion")
-    implementation("io.ktor:ktor-serialization-kotlinx-json-jvm:$ktorVersion")
-    implementation("io.ktor:ktor-server-status-pages-jvm:$ktorVersion")
-    implementation("io.ktor:ktor-server-call-logging-jvm:$ktorVersion")
-    implementation("ch.qos.logback:logback-classic:1.5.37")
-
-    implementation("com.zaxxer:HikariCP:6.3.3")
-    implementation("org.postgresql:postgresql:42.7.7")
-    implementation("org.flywaydb:flyway-core:11.12.0")
-    implementation("org.flywaydb:flyway-database-postgresql:11.12.0")
-    implementation("org.hibernate.orm:hibernate-core:6.6.59.Final")
-
-    implementation("io.ktor:ktor-server-swagger-jvm:${ktorVersion}")
-    implementation("io.ktor:ktor-server-routing-openapi-jvm:${ktorVersion}")
-
-    testImplementation(kotlin("test"))
-    testImplementation("io.mockk:mockk-jvm:1.14.6")
-    testImplementation("io.ktor:ktor-server-test-host-jvm:$ktorVersion")
-}
-
-tasks.test {
-    useJUnitPlatform()
-}
+val applications = listOf("platform", "contracts", "home-service", "cleaning-service", "history-service")
+tasks.named("build") { dependsOn(applications.map { ":$it:build" }) }
+tasks.register("test") { dependsOn(applications.map { ":$it:test" }) }
+tasks.register("integrationTest") { dependsOn(":integration-tests:test") }
+tasks.register("ktlintCheck") { dependsOn(subprojects.map { "${it.path}:ktlintCheck" }) }
+tasks.register("ktlintFormat") { dependsOn(subprojects.map { "${it.path}:ktlintFormat" }) }

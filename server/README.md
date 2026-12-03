@@ -1,257 +1,145 @@
-# KotlinProject — серверная часть
+# KotlinProject: лабораторные 2 и 3
 
-Серверная часть приложения для планирования уборки дома. Проект выполнен как модульный монолит: это одно запускаемое приложение, внутри которого разделены бизнес-логика, HTTP API и работа с базой данных.
+Продолжение первой лабораторной: существующие комнаты, зоны, задачи, правила и планирование разделены на независимые сервисы.
+Алгоритм планирования сохранён: приоритет, срок, ID; учёт уже запланированного времени; перенос даты только у выбранных правил.
 
-## Что реализовано в лабораторной №1
+| Сервис | Ответственность | Хранилище |
+|---|---|---|
+| home-service | Комнаты, зоны, проверка зоны через gRPC | home |
+| cleaning-service | Задачи, правила, генерация плана, выполнение, outbox | cleaning |
+| history-service | История выполненных уборок и статистика | history |
 
-- Создание и просмотр комнат.
-- Создание и просмотр зон уборки внутри комнат.
-- Создание задач на выбранную дату и просмотр задач за дату.
-- Отметка задачи как выполненной. Повторное выполнение возвращает ошибку конфликта.
-- Создание периодических правил уборки с длительностью, периодичностью и приоритетом.
-- Генерация дневного плана с учётом лимита времени:
-    - сначала рассматриваются правила с более высоким приоритетом;
-    - учитывается время уже запланированных на дату задач;
-    - правило, которое не поместилось в лимит, остаётся ожидающим;
-    - после создания задачи дата следующего выполнения правила переносится согласно его периодичности.
-- Валидация входных данных и обработка ошибок API.
-- Постоянное хранение данных в PostgreSQL.
+Nginx предоставляет REST по одному адресу. Синхронный вызов cleaning → home использует gRPC.
+События выполнения cleaning → history передаются через Kafka.
+Каждый сервис обращается только к своей базе, общие межбазовые внешние ключи отсутствуют.
+platform содержит технические средства, ошибки и валидацию; contracts — protobuf-контракт и формат события.
+Бизнес-логика находится в application, модели — в core, реализации портов — в infrastructure, HTTP/gRPC — в presentation.
 
-Календарь, AI-помощник, авторизация и клиентский интерфейс относятся к возможному дальнейшему развитию проекта. В лабораторной №1 они не реализованы.
+## Запуск
 
-## Технологии
-
-- Kotlin, Ktor — сервер и REST API.
-- PostgreSQL — постоянное хранение данных.
-- JPA/Hibernate — работа с данными через объекты.
-- HikariCP — пул подключений к базе.
-- Flyway — миграции схемы базы данных.
-- Gradle — сборка и тесты.
-- Docker Compose — воспроизводимый запуск приложения и базы данных.
-
-## Архитектура
-
-Проект собирается и запускается как один сервис. Внутри код разделён по ответственности:
-
-```text
-core
-├── entities         Доменные объекты: комната, зона, задача, правило
-├── valueobjects     Значения с проверкой допустимых границ
-└── exceptions       Ошибки предметной области
-
-application
-├── services         Сценарии и бизнес-правила приложения
-├── ports/out        Интерфейсы для доступа к данным
-└── dto              Результат генерации плана
-
-infrastructure
-└── persistence
-    ├── adapters     Реализации портов через JPA
-    ├── entities     Объекты для хранения в PostgreSQL
-    ├── mappers      Преобразование JPA-объектов в доменные
-    └── factories    Настройка БД, JPA, миграций и транзакций
-
-presentation
-├── controllers      HTTP-маршруты
-├── dto              Форматы JSON-запросов и ответов
-└── mappers          Преобразование результатов в ответы API
-```
-
-Сервисы зависят от интерфейсов репозиториев, а не от конкретной реализации JPA. HTTP-контроллеры вызывают сервисы и не содержат правил планирования. Поэтому способ хранения данных или HTTP-слой можно заменить без переписывания основной бизнес-логики.
-
-## Требования для запуска
-
-- Docker и Docker Compose.
-- Свободный порт `8080` для API.
-- Свободный порт `5432` для PostgreSQL.
-
-Для локальной сборки без Docker нужен JDK 21.
-
-## Запуск через Docker Compose
-
-Из каталога `server` выполните:
+Нужны Docker Desktop с Linux containers и Docker Compose с поддержкой `!override` для тестового Compose.
+Для локальной сборки нужен JDK 21 или новее; байткод сервисов рассчитан на Java 21.
 
 ```powershell
+cd C:\Users\t2809\kotlin-frolova\server
 docker compose up --build -d
+docker compose ps -a
+Invoke-RestMethod http://localhost:8080/health/home
+Invoke-RestMethod http://localhost:8080/health/cleaning
+Invoke-RestMethod http://localhost:8080/health/history
 ```
 
-Проверьте состояние контейнеров:
+Три проверки должны вернуть UP. Контейнеры миграций и kafka-init должны завершиться с кодом 0.
+Swagger: http://localhost:8080/swagger
+Диагностика: `docker compose logs --tail=100 home-service cleaning-service history-service`.
+Остановка: `docker compose down`. Данные сохраняются. `down -v` удаляет данные текущего проекта.
 
-```powershell
-docker compose ps
-```
+Новый Compose использует проект kotlin-cleaning, отдельные volume lab23_pgdata и kafka_data.
+Volume первой лабораторной не изменяется. Новые базы изначально пустые.
+Исходная папка src первой лабы сохранена для сравнения и не входит в новую сборку.
+Dockerfile каждого сервиса находится в его папке. Корневой Dockerfile также собирает cleaning-service.
 
-Должны работать сервисы `api` и `db`; у `db` должен быть статус `healthy`.
+## База и миграции
 
-Проверьте доступность приложения:
+Запросы сервисов выполняются через R2DBC PostgreSQL и пул r2dbc-pool; Hibernate, JPA, HikariCP и JDBC-драйвер в сервисах не используются.
+Flyway запускается отдельными контейнерами и использует JDBC только для управления схемой.
+SQL каждой базы находится в `<service>/src/main/resources/db/migration`.
+Доменные классы и value objects перенесены из первой лабы; мапперы реализованы extension-функциями.
 
-```powershell
-Invoke-RestMethod http://localhost:8080/health
-```
-
-Ожидаемый ответ:
-
-```text
-status
-------
-UP
-```
-
-API доступно по адресу `http://localhost:8080`. При запуске приложение применяет миграции Flyway, затем запускает HTTP-сервер.
-
-Просмотр логов:
-
-```powershell
-docker compose logs -f api
-```
-
-Остановка приложения:
-
-```powershell
-docker compose down
-```
-
-Команда `docker compose down` сохраняет данные PostgreSQL в Docker volume.
-
-## Конфигурация
-
-При запуске через Docker Compose используются переменные окружения:
-
-| Переменная | Назначение |
-|---|---|
-| `POSTGRES_DB` | Имя базы данных |
-| `POSTGRES_USER` | Пользователь PostgreSQL |
-| `POSTGRES_PASSWORD` | Пароль PostgreSQL |
-| `PORT` | Порт API на компьютере |
-
-В `compose.yaml` заданы значения по умолчанию для локального запуска. Приложение получает адрес БД и учётные данные через переменные `DATABASE_URL`, `DATABASE_USER`, `DATABASE_PASSWORD`, которые передаёт Docker Compose.
-
-Для других окружений задайте собственные значения переменных. Локальные значения по умолчанию не предназначены для публичного развёртывания.
-
-## API
-
-Все запросы и ответы с телом используют JSON.
+## REST
 
 | Метод | Путь | Назначение |
 |---|---|---|
-| `GET` | `/health` | Проверка готовности приложения и базы |
-| `GET` | `/api/rooms` | Список комнат |
-| `POST` | `/api/rooms` | Создать комнату |
-| `GET` | `/api/rooms/{roomId}` | Получить комнату |
-| `GET` | `/api/rooms/{roomId}/zones` | Список зон комнаты |
-| `POST` | `/api/rooms/{roomId}/zones` | Создать зону |
-| `GET` | `/api/rooms/{roomId}/zones/{zoneId}` | Получить зону |
-| `GET` | `/api/tasks?date=YYYY-MM-DD` | Задачи на дату |
-| `POST` | `/api/tasks` | Создать задачу |
-| `GET` | `/api/tasks/{taskId}` | Получить задачу |
-| `PATCH` | `/api/tasks/{taskId}/complete` | Отметить задачу выполненной |
-| `GET` | `/api/rules` | Список периодических правил |
-| `POST` | `/api/rules` | Создать правило |
-| `GET` | `/api/rules/{ruleId}` | Получить правило |
-| `POST` | `/api/plans/generate` | Сформировать дневной план |
+| GET, POST | /api/rooms | Комнаты |
+| GET | /api/rooms/{roomId} | Одна комната |
+| GET, POST | /api/rooms/{roomId}/zones | Зоны комнаты |
+| GET | /api/rooms/{roomId}/zones/{zoneId} | Одна зона |
+| POST | /api/tasks | Создать задачу |
+| GET | /api/tasks?date=YYYY-MM-DD | План на дату |
+| GET | /api/tasks/{taskId} | Одна задача |
+| PATCH | /api/tasks/{taskId}/complete | Выполнить задачу |
+| GET, POST | /api/rules | Правила |
+| GET | /api/rules/{ruleId} | Одно правило |
+| POST | /api/plans/generate | Сгенерировать план |
+| GET | /api/history?from=YYYY-MM-DD&to=YYYY-MM-DD&limit=50&offset=0 | История |
+| GET | /api/statistics?from=YYYY-MM-DD&to=YYYY-MM-DD | Статистика |
 
-Успешное создание комнаты, зоны, задачи или правила возвращает HTTP `201 Created`. Ошибки входных данных возвращают `400 Bad Request`, отсутствие объекта — `404 Not Found`, конфликт — `409 Conflict`.
+from и to включительно, дни определяются по UTC. Без параметров история и статистика возвращаются за текущий день.
+Статистика содержит completedTasks и scheduledMinutesCompleted: количество выполненных задач и сумму их оценочной длительности, а не измеренное время уборки.
+limit допускает 1..100, offset — неотрицательное число.
 
-### Пример запросов в PowerShell
+Создание возвращает 201 и Location; успешное чтение и выполнение — 200.
+Ошибки: 400 — валидация, 404 — объект отсутствует, 409 — конфликт, 503 — зависимость недоступна, 504 — таймаут, 500 — неожиданная ошибка.
+Формат ошибки: `{"code":"NOT_FOUND","message":"..."}`.
 
-Сначала задайте адрес API:
+## Корутины, события и транзакции
+
+R2DBC и gRPC используют suspend-функции. Отправка outbox и обработка Kafka работают в управляемых фоновых корутинах.
+Kafka poll выполняется в IO-контексте. В обработчиках запросов нет runBlocking.
+Завершение задачи и создание TaskCompleted в outbox выполняются в одной транзакции.
+При недоступности Kafka выполнение задачи остаётся сохранённым, событие ожидает отправки.
+Отправка повторяется с задержкой; после подтверждения Kafka outbox помечается отправленным.
+После сбоя между отправкой и отметкой возможна повторная доставка.
+История защищена уникальными event_id и task_id; offset подтверждается после сохранения.
+Невалидные события отправляются в task-completed-dlq, после чего обработка продолжается.
+История и статистика обновляются асинхронно, с небольшой задержкой.
+Генерация плана выполняется в одной транзакции с блокировкой конкурентного планирования.
+Обновление PLANNED → DONE условное: только один конкурентный запрос может успешно выполнить задачу.
+
+gRPC-проверка зоны имеет deadline на попытку и ограниченное число попыток только для UNAVAILABLE.
+NOT_FOUND и ошибки валидации не повторяются. Таймаут преобразуется в 504, недоступность — в 503.
+На остановке сервис прекращает приём запросов, ждёт активные запросы, отменяет фоновые задачи и закрывает клиенты и пул БД.
+Compose предоставляет 35 секунд на остановку. Неотправленные события остаются в БД для следующего запуска.
+
+## Конфигурация
+
+Все значения окружения передаются через Compose. Значения по умолчанию предназначены для локальной лабораторной.
+Для другого окружения задайте .env, который не добавляется в Git.
+
+| Переменная | Назначение |
+|---|---|
+| PORT | Внешний REST-порт, по умолчанию 8080 |
+| POSTGRES_PASSWORD | Пароль администратора локальной БД |
+| HOME_DB_PASSWORD, CLEANING_DB_PASSWORD, HISTORY_DB_PASSWORD | Раздельные пароли сервисов |
+| GRPC_TIMEOUT_MS | Deadline одной gRPC-попытки, 1200 мс |
+| GRPC_ATTEMPTS | Максимальное число попыток проверки зоны, 2 |
+
+Compose передаёт сервисам DATABASE_URL в формате r2dbc, DATABASE_USER, DATABASE_PASSWORD, HOME_GRPC_TARGET,
+KAFKA_BOOTSTRAP_SERVERS, TASK_COMPLETED_TOPIC и TASK_COMPLETED_DLQ.
+Диагностические порты доступны только локально: сервисы 8081–8083, PostgreSQL 5433, Kafka 9094.
+
+## Тесты и стиль
+
+```powershell
+.\gradlew.bat test
+.\gradlew.bat ktlintFormat
+.\gradlew.bat build ktlintCheck
+.\gradlew.bat integrationTest
+```
+
+integrationTest требует запущенный Docker Desktop и предварительно собранные образы (`docker compose build`).
+Тесты поднимают отдельный Compose-проект с отдельными volume и портами 18080–18083, 15433 и 19094.
+После завершения удаляются только данные этого временного тестового проекта. Рабочие базы не очищаются.
+Основная сборка не запускает интеграционные тесты автоматически.
+
+Проверяются правила планирования первой лабы, валидация, выполнение один раз, HTTP-ответы,
+gRPC retry и deadline, сквозной сценарий с Kafka, недоступность home-service и Kafka,
+восстановление, повторное событие, конкурентные запросы, rollback и dead-letter обработка.
+KtLint подключён к каждому Kotlin-модулю и входит в check/build; сгенерированный protobuf-код не форматируется.
+
+## Ручная проверка
 
 ```powershell
 $base = "http://localhost:8080"
+$room = Invoke-RestMethod -Method Post "$base/api/rooms" -ContentType "application/json" -Body ('{"name":"Kitchen-' + [guid]::NewGuid().ToString() + '"}')
+$zone = Invoke-RestMethod -Method Post "$base/api/rooms/$($room.id)/zones" -ContentType "application/json" -Body '{"name":"Table"}'
+$body = @{zoneId=$zone.id; title="Wipe table"; plannedDate="2035-06-01"; estimatedMinutes=15} | ConvertTo-Json
+$task = Invoke-RestMethod -Method Post "$base/api/tasks" -ContentType "application/json" -Body $body
+Invoke-RestMethod -Method Patch "$base/api/tasks/$($task.id)/complete"
+Invoke-RestMethod "$base/api/history"
+Invoke-RestMethod "$base/api/statistics"
 ```
 
-Создайте комнату:
-
-```powershell
-$room = Invoke-RestMethod -Method Post -Uri "$base/api/rooms" `
-    -ContentType "application/json" `
-    -Body '{"name":"Kitchen"}'
-
-$room
-```
-
-Создайте в ней зону:
-
-```powershell
-$zone = Invoke-RestMethod -Method Post `
-    -Uri "$base/api/rooms/$($room.id)/zones" `
-    -ContentType "application/json" `
-    -Body '{"name":"Table"}'
-
-$zone
-```
-
-Создайте периодическое правило для зоны:
-
-```powershell
-$ruleBody = @{
-    zoneId = $zone.id
-    title = "Wipe table"
-    estimatedMinutes = 20
-    intervalDays = 7
-    priority = 5
-    startDate = "2035-06-01"
-} | ConvertTo-Json
-
-$rule = Invoke-RestMethod -Method Post -Uri "$base/api/rules" `
-    -ContentType "application/json" `
-    -Body $ruleBody
-
-$rule
-```
-
-Сформируйте план с лимитом 30 минут:
-
-```powershell
-$planBody = @{
-    date = "2035-06-01"
-    budgetMinutes = 30
-} | ConvertTo-Json
-
-$plan = Invoke-RestMethod -Method Post `
-    -Uri "$base/api/plans/generate" `
-    -ContentType "application/json" `
-    -Body $planBody
-
-$plan | ConvertTo-Json -Depth 6
-```
-
-Ответ содержит дату, лимит времени, суммарное время запланированных задач, созданные задачи (`createdTasks`) и правила, которые не поместились в лимит (`skippedRules`).
-
-Для чистой базы в этом примере будет создана задача `Wipe table` на 20 минут. Если на выбранную дату в базе уже есть другие задачи или подходящие правила, результат генерации будет учитывать и их.
-
-## Миграции базы данных
-
-SQL-миграции находятся в `src/main/resources/db/migration`:
-
-- `V1__create_cleaning_tables.sql` — комнаты, зоны и задачи.
-- `V2__cleaning_rules.sql` — периодические правила и связь правил с задачами.
-
-Flyway применяет миграции при запуске приложения. Hibernate проверяет соответствие схемы JPA-моделям; создание схемы выполняется миграциями.
-
-Проверить применённые миграции при стандартной конфигурации Docker Compose:
-
-```powershell
-docker compose exec db psql -U kotlinproject -d kotlinproject `
-    -c "SELECT version, success FROM flyway_schema_history ORDER BY installed_rank;"
-```
-
-Ожидаются успешные версии `1` и `2`.
-
-## Тесты и сборка
-
-В каталоге `server` выполните:
-
-```powershell
-.\gradlew.bat clean build
-```
-
-Ожидаемый результат — `BUILD SUCCESSFUL`.
-
-На Linux и macOS используйте `./gradlew clean build`.
-
-Тесты проверяют основную бизнес-логику планирования, валидацию, выполнение задачи и ключевые HTTP-ответы. Дополнительно работу с настоящей PostgreSQL можно проверить через API после запуска Docker Compose.
-
-## Ограничения текущей версии
-
-Реализован серверный сценарий планирования уборки, достаточный для проверки первой лабораторной работы. Пользователи, авторизация, календарные интеграции, AI-функции и графический клиент в текущую реализацию не входят.
+История использует дату фактического выполнения, даже если plannedDate задачи находится в будущем.
+Комнаты, зоны и планирование продолжают сценарии первой лабы. История и статистика добавлены для обработки результатов через Kafka.
+Пользователи, авторизация, AI и внешние календари в этот серверный сценарий не входят.

@@ -1,10 +1,10 @@
 FROM eclipse-temurin:21-jdk AS build
 WORKDIR /app
 COPY . .
-RUN chmod +x gradlew && ./gradlew installDist --no-daemon
-
+RUN --mount=type=cache,target=/root/.gradle,sharing=locked chmod +x gradlew && ./gradlew :cleaning-service:installDist --no-daemon
 FROM eclipse-temurin:21-jre
 WORKDIR /app
-COPY --from=build /app/build/install/kotlinproject/ ./
+COPY --from=build /app/cleaning-service/build/install/cleaning-service/ ./
+USER 10001:10001
 EXPOSE 8080
-CMD ["./bin/kotlinproject"]
+ENTRYPOINT ["./bin/cleaning-service"]

@@ -1,0 +1,393 @@
+openapi: 3.0.3
+
+info:
+  title: KotlinProject Cleaning API - Labs 2 and 3
+  version: 2.0.0
+  description: API for managing rooms, cleaning zones, tasks, and cleaning plans.
+
+servers:
+  - url: /
+
+paths:
+
+  /api/history:
+    get:
+      tags: [History]
+      summary: List completed cleanings
+      parameters:
+        - {name: from, in: query, schema: {type: string, format: date}}
+        - {name: to, in: query, schema: {type: string, format: date}}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 50}}
+        - {name: offset, in: query, schema: {type: integer, minimum: 0, default: 0}}
+      responses:
+        '200':
+          description: Completed tasks, asynchronously populated from Kafka; dates are in UTC
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    eventId: {type: string, format: uuid}
+                    taskId: {type: integer, format: int64}
+                    zoneId: {type: integer, format: int64}
+                    title: {type: string}
+                    estimatedMinutes: {type: integer}
+                    completedAt: {type: string, format: date-time}
+        '400': {description: Invalid period or pagination}
+        '503': {description: History service is unavailable}
+  /api/statistics:
+    get:
+      tags: [History]
+      summary: Get completed task statistics
+      parameters:
+        - {name: from, in: query, schema: {type: string, format: date}}
+        - {name: to, in: query, schema: {type: string, format: date}}
+      responses:
+        '200':
+          description: Count and estimated duration of completed tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  completedTasks: {type: integer, format: int64}
+                  scheduledMinutesCompleted: {type: integer, format: int64}
+        '400': {description: Invalid period}
+        '503': {description: History service is unavailable}
+  /health:
+    get:
+      tags: [System]
+      summary: Check application readiness
+      responses:
+        '200':
+          description: The application and database are available
+        '503':
+          description: The database is unavailable
+
+  /api/rooms:
+    get:
+      tags: [Rooms]
+      summary: List rooms
+      responses:
+        '200':
+          description: List of rooms
+
+    post:
+      tags: [Rooms]
+      summary: Create a room
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NameRequest'
+            example:
+              name: Kitchen
+      responses:
+        '201':
+          description: Room created
+        '400':
+          description: Invalid name or JSON
+        '409':
+          description: A room with this name already exists
+
+  /api/rooms/{roomId}:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    get:
+      tags: [Rooms]
+      summary: Get a room by ID
+      responses:
+        '200':
+          description: Room found
+        '400':
+          description: Invalid ID
+        '404':
+          description: Room not found
+
+  /api/rooms/{roomId}/zones:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+    get:
+      tags: [Zones]
+      summary: List zones in a room
+      responses:
+        '200':
+          description: List of zones
+        '404':
+          description: Room not found
+
+    post:
+      tags: [Zones]
+      summary: Create a zone in a room
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NameRequest'
+            example:
+              name: Table
+      responses:
+        '201':
+          description: Zone created
+        '400':
+          description: Invalid name or JSON
+        '404':
+          description: Room not found
+        '409':
+          description: A zone with this name already exists in the room
+
+  /api/rooms/{roomId}/zones/{zoneId}:
+    parameters:
+      - $ref: '#/components/parameters/RoomId'
+      - $ref: '#/components/parameters/ZoneId'
+    get:
+      tags: [Zones]
+      summary: Get a zone in a room
+      responses:
+        '200':
+          description: Zone found
+        '400':
+          description: Invalid ID
+        '404':
+          description: Room or zone not found
+
+  /api/tasks:
+    get:
+      tags: [Tasks]
+      summary: List tasks for a date
+      parameters:
+        - name: date
+          in: query
+          required: true
+          description: Date in YYYY-MM-DD format
+          schema:
+            type: string
+            format: date
+          example: '2035-06-01'
+      responses:
+        '200':
+          description: List of tasks for the selected date
+        '400':
+          description: Missing or invalid date
+
+    post:
+      tags: [Tasks]
+      summary: Create a task manually
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTaskRequest'
+            example:
+              zoneId: 1
+              title: Wipe table
+              plannedDate: '2035-06-01'
+              estimatedMinutes: 15
+      responses:
+        '201':
+          description: Task created
+        '400':
+          description: Invalid data or JSON
+        '404':
+          description: Zone not found
+
+  /api/tasks/{taskId}:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    get:
+      tags: [Tasks]
+      summary: Get a task by ID
+      responses:
+        '200':
+          description: Task found
+        '400':
+          description: Invalid ID
+        '404':
+          description: Task not found
+
+  /api/tasks/{taskId}/complete:
+    parameters:
+      - $ref: '#/components/parameters/TaskId'
+    patch:
+      tags: [Tasks]
+      summary: Mark a task as completed
+      responses:
+        '200':
+          description: Task status changed to DONE
+        '400':
+          description: Invalid ID
+        '404':
+          description: Task not found
+        '409':
+          description: Task is already completed
+
+  /api/rules:
+    get:
+      tags: [Rules]
+      summary: List cleaning rules
+      responses:
+        '200':
+          description: List of cleaning rules
+
+    post:
+      tags: [Rules]
+      summary: Create a recurring cleaning rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateRuleRequest'
+            example:
+              zoneId: 1
+              title: Clean table
+              estimatedMinutes: 20
+              intervalDays: 7
+              priority: 5
+              startDate: '2035-06-01'
+      responses:
+        '201':
+          description: Rule created
+        '400':
+          description: Invalid data or JSON
+        '404':
+          description: Zone not found
+
+  /api/rules/{ruleId}:
+    parameters:
+      - $ref: '#/components/parameters/RuleId'
+    get:
+      tags: [Rules]
+      summary: Get a rule by ID
+      responses:
+        '200':
+          description: Rule found
+        '400':
+          description: Invalid ID
+        '404':
+          description: Rule not found
+
+  /api/plans/generate:
+    post:
+      tags: [Planning]
+      summary: Generate a cleaning plan for a date
+      description: >
+        Takes existing scheduled tasks into account.
+        Processes higher-priority rules first.
+        Returns rules that do not fit within the time budget in skippedRules.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GeneratePlanRequest'
+            example:
+              date: '2035-06-01'
+              budgetMinutes: 30
+      responses:
+        '200':
+          description: Plan generated
+        '400':
+          description: Invalid date or time budget
+
+components:
+  parameters:
+    RoomId:
+      name: roomId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+
+    ZoneId:
+      name: zoneId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+
+    TaskId:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+
+    RuleId:
+      name: ruleId
+      in: path
+      required: true
+      schema:
+        type: integer
+        format: int64
+
+  schemas:
+    NameRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          example: Kitchen
+
+    CreateTaskRequest:
+      type: object
+      required: [zoneId, title, plannedDate, estimatedMinutes]
+      properties:
+        zoneId:
+          type: integer
+          format: int64
+        title:
+          type: string
+        plannedDate:
+          type: string
+          format: date
+        estimatedMinutes:
+          type: integer
+          minimum: 1
+          maximum: 240
+
+    CreateRuleRequest:
+      type: object
+      required: [zoneId, title, estimatedMinutes, intervalDays, priority, startDate]
+      properties:
+        zoneId:
+          type: integer
+          format: int64
+        title:
+          type: string
+        estimatedMinutes:
+          type: integer
+          minimum: 1
+          maximum: 240
+        intervalDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+        priority:
+          type: integer
+          minimum: 1
+          maximum: 5
+        startDate:
+          type: string
+          format: date
+
+    GeneratePlanRequest:
+      type: object
+      required: [date, budgetMinutes]
+      properties:
+        date:
+          type: string
+          format: date
+        budgetMinutes:
+          type: integer
+          minimum: 1
+          maximum: 1440

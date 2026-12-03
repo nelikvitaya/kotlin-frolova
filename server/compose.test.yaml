@@ -1,0 +1,18 @@
+services:
+  db:
+    ports: !override ["127.0.0.1:15433:5432"]
+  kafka:
+    ports: !override ["127.0.0.1:19094:9094"]
+    environment:
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:9092,EXTERNAL://localhost:19094
+  home-service:
+    image: kotlin-cleaning-home-service:latest
+    ports: !override ["127.0.0.1:18081:8080"]
+  cleaning-service:
+    image: kotlin-cleaning-cleaning-service:latest
+    ports: !override ["127.0.0.1:18082:8080"]
+  history-service:
+    image: kotlin-cleaning-history-service:latest
+    ports: !override ["127.0.0.1:18083:8080"]
+  gateway:
+    ports: !override ["127.0.0.1:18080:8080"]
